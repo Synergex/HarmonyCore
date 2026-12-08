@@ -70,7 +70,7 @@ namespace Services
             finally
             begin
                 data sourceFile = parameterFile.Replace(".ddf",".txt", StringComparison.CurrentCultureIgnoreCase)
-                xcall copy(sourceFile,parameterFile,1)
+                CreateParameterFile(sourceFile,parameterFile)
             end
             endtry
 
@@ -122,6 +122,33 @@ namespace Services
         proc
             ;;Find out who the caller is (the login for tests)
             app.UseAuthentication()
+        endmethod
+
+        ;;Creates the parameter file, which is a relative file, from the text file that has
+        ;;the same records. The records are written one at a time and the file is not copied,
+        ;;because the record terminator of a relative file depends on the platform and the
+        ;;text file can have the line endings of another platform (the Linux tests get their
+        ;;sample data from a Windows build).
+        private static method CreateParameterFile, void
+            required in sourceFile, string
+            required in parameterFile, string
+        proc
+            data sourceChn = 0
+            data targetChn = 0
+            data textLine, a100
+            data parameterRecord, strSysParams
+
+            open(sourceChn,i:s,sourceFile)
+            open(targetChn,o:r,parameterFile,RECSIZ:^size(parameterRecord))
+            repeat
+            begin
+                reads(sourceChn,textLine,eof)
+                parameterRecord = textLine
+                writes(targetChn,parameterRecord)
+            end
+        eof,
+            close sourceChn
+            close targetChn
         endmethod
 
         private static method ConfigSignalR, void
