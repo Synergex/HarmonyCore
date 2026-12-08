@@ -1,0 +1,54 @@
+import System
+import System.Threading.Tasks
+import Microsoft.AspNetCore.Builder
+import Microsoft.AspNetCore.Http
+
+namespace Harmony.OData
+
+    ;;; <summary>
+    ;;; Field level security for every OData request that reads data (GET), whichever action
+    ;;; answers it: the request uses the entity data model for its caller, so properties that
+    ;;; the caller is not allowed to see are left out of entities and of $metadata, and a
+    ;;; request that addresses such a property is answered with 404 (not found).
+    ;;; Requests that write are not changed here: their bodies have to be read with the model
+    ;;; of the route. The generated controllers protect the restricted fields in those.
+    ;;; </summary>
+    public class HarmonyFieldSecurityMiddleware
+
+        private mNext, @RequestDelegate
+
+        public method HarmonyFieldSecurityMiddleware
+            nextDelegate, @RequestDelegate
+        proc
+            mNext = nextDelegate
+        endmethod
+
+        public method Invoke, @Task
+            context, @HttpContext
+        proc
+            if (HttpMethods.IsGet(context.Request.Method) && !FieldSecurity.SecureRequest(context.Request))
+            begin
+                context.Response.StatusCode = StatusCodes.Status404NotFound
+                mreturn Task.CompletedTask
+            end
+
+            mreturn mNext.Invoke(context)
+        endmethod
+
+    endclass
+
+    public static class HarmonyFieldSecurityMiddlewareExtensions
+
+        ;;; <summary>
+        ;;; Adds field level security to the request pipeline. Use it after UseRouting, and after
+        ;;; UseAuthentication and UseAuthorization, so that the route and the caller are known.
+        ;;; </summary>
+        public static extension method UseHarmonyFieldSecurity, @IApplicationBuilder
+            app, @IApplicationBuilder
+        proc
+            mreturn app.UseMiddleware<HarmonyFieldSecurityMiddleware>(new Object[0])
+        endmethod
+
+    endclass
+
+endnamespace

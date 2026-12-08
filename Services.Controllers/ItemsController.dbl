@@ -13,6 +13,7 @@
 import Microsoft.AspNetCore.Http
 import Microsoft.OData
 import Microsoft.AspNetCore.JsonPatch
+import Microsoft.AspNetCore.JsonPatch.Operations
 import Microsoft.AspNetCore.Mvc
 import Microsoft.AspNetCore.OData.Routing.Controllers
 import Microsoft.AspNetCore.OData.Routing.Attributes
@@ -67,7 +68,7 @@ namespace Services.Controllers
         {HttpGet("Items")}
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Item>),StatusCodes.Status200OK)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query the entire collection of records
         ;;; </summary>
@@ -86,7 +87,7 @@ namespace Services.Controllers
         {Produces("application/json")}
         {ProducesResponseType(^typeof(Item),StatusCodes.Status200OK)}
         {ProducesResponseType(StatusCodes.Status404NotFound)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a single record identified by unique primary key
         ;;; </summary>
@@ -108,7 +109,7 @@ namespace Services.Controllers
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Item>),StatusCodes.Status200OK)}
         {ProducesResponseType(StatusCodes.Status404NotFound)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a subset of records identified by non-unique alternate key VendorNumber
         ;;; </summary>
@@ -134,7 +135,7 @@ namespace Services.Controllers
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Item>),StatusCodes.Status200OK)}
         {ProducesResponseType(StatusCodes.Status404NotFound)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a subset of records identified by non-unique alternate key Color
         ;;; </summary>
@@ -160,7 +161,7 @@ namespace Services.Controllers
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Item>),StatusCodes.Status200OK)}
         {ProducesResponseType(StatusCodes.Status404NotFound)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a subset of records identified by non-unique alternate key Size
         ;;; </summary>
@@ -186,7 +187,7 @@ namespace Services.Controllers
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Item>),StatusCodes.Status200OK)}
         {ProducesResponseType(StatusCodes.Status404NotFound)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a subset of records identified by non-unique alternate key Name
         ;;; </summary>
@@ -227,6 +228,9 @@ namespace Services.Controllers
             {FromBody}
             required in aItem, @Item
         proc
+            ;;The caller can not set the fields that they are not allowed to see, and the response leaves them out
+            FieldSecurity.SecureEntity(this.Request, ModelState, aItem)
+
             ;;Remove the primary key fields from ModelState
             ModelState.Remove("ItemNumber")
 
@@ -277,6 +281,9 @@ namespace Services.Controllers
             {FromBody}
             required in aItem, @Item
         proc
+            ;;The caller can not set the fields that they are not allowed to see, and the response leaves them out
+            FieldSecurity.SecureEntity(this.Request, ModelState, aItem)
+
 
             ;; Validate inbound data
             if (!ModelState.IsValid)
@@ -297,6 +304,8 @@ namespace Services.Controllers
                 end
                 else
                 begin
+                    ;;In the stored record those fields keep their values
+                    FieldSecurity.KeepRestrictedValues(this.User, aItem, existing)
                     aItem.CopyTo(existing)
                     _DbContext.SaveChanges()
                     mreturn NoContent()
@@ -350,6 +359,15 @@ namespace Services.Controllers
                 ;;Did we find it?
                 if(itemToUpdate == ^null)
                     mreturn NotFound()
+
+                ;;An operation can only use what the caller can read. One that uses a field which the caller is not allowed to see is rejected, like one that uses a field which does not exist
+                data patchOperation, @Operation<Item>
+                foreach patchOperation in aItem.Operations
+                begin
+                    data restrictedField = FieldSecurity.FindRestrictedField(this.Request, ^typeof(Item), aItem.ContractResolver, patchOperation.path, patchOperation.from, patchOperation.value)
+                    if(restrictedField != ^null)
+                        mreturn BadRequest(string.Format("Error applying patch document: error message The target location specified by path segment '{0}' was not found., caused by {1}", restrictedField, JsonConvert.SerializeObject(patchOperation)))
+                end
 
                 ;;Apply the changes to the item we read
                 aItem.ApplyTo(itemToUpdate, lambda(error) { patchError = error })

@@ -15,6 +15,7 @@ import Harmony.Core.FileIO
 import Harmony.Core.Utility
 import Harmony.OData
 import Harmony.AspNetCore.Context
+import Microsoft.AspNetCore.Authentication
 import Microsoft.AspNetCore.Builder
 import Microsoft.AspNetCore.Hosting
 import Microsoft.AspNetCore.Http
@@ -99,6 +100,28 @@ namespace Services
             services.AddDistributedMemoryCache()
             services.AddSession()
 
+            ;;------------------------------------------------------------------------
+            ;;A login for tests: a request that has an X-Test-Roles header is treated as
+            ;;a request from an authenticated user with those roles. The field security
+            ;;tests use it. See TestHeaderAuthentication.dbl.
+
+            lambda configureTestLogin(authenticationOptions)
+            begin
+                authenticationOptions.DefaultScheme = TestHeaderAuthenticationHandler.SchemeName
+                authenticationOptions.AddScheme(TestHeaderAuthenticationHandler.SchemeName, lambda(scheme) { scheme.HandlerType = ^typeof(TestHeaderAuthenticationHandler) })
+            end
+
+            services.AddAuthentication(configureTestLogin)
+            services.AddTransient<TestHeaderAuthenticationHandler>()
+
+        endmethod
+
+        partial method ConfigureCustomBeforeMvc, void
+            required in app, @IApplicationBuilder
+            required in env, @IWebHostEnvironment
+        proc
+            ;;Find out who the caller is (the login for tests)
+            app.UseAuthentication()
         endmethod
 
         private static method ConfigSignalR, void

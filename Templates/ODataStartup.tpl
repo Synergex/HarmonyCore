@@ -620,6 +620,12 @@ namespace <NAMESPACE>
             app.UseAuthorization()
 
             </IF>
+            <IF DEFINED_ENABLE_FIELD_SECURITY>
+            ;;Requests that read data use the entity data model for the roles of the caller, so that
+            ;;fields which the caller is not allowed to see do not exist for them
+            app.UseHarmonyFieldSecurity()
+
+            </IF DEFINED_ENABLE_FIELD_SECURITY>
             app.UseEndpoints(RoutingConfig)
 
             ;;If there is a ConfigureCustom method, call it

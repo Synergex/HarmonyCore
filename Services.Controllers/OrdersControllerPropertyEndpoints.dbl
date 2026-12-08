@@ -17,6 +17,7 @@ import Microsoft.AspNetCore.OData.Results
 import Microsoft.AspNetCore.OData.Formatter
 import Microsoft.AspNetCore.Http
 import Microsoft.AspNetCore.Mvc
+import Harmony.OData
 
 namespace Services.Controllers
 
@@ -39,6 +40,9 @@ namespace Services.Controllers
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "CustomerNumber"))
+                mreturn NotFound()
             mreturn OK(result.CustomerNumber)
         endmethod
 
@@ -58,6 +62,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "PlacedBy"))
                 mreturn NotFound()
             mreturn OK(result.PlacedBy)
         endmethod
@@ -79,6 +86,9 @@ namespace Services.Controllers
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "CustomerReference"))
+                mreturn NotFound()
             mreturn OK(result.CustomerReference)
         endmethod
 
@@ -98,6 +108,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "PaymentTermsCode"))
                 mreturn NotFound()
             mreturn OK(result.PaymentTermsCode)
         endmethod
@@ -119,6 +132,9 @@ namespace Services.Controllers
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "DateOrdered"))
+                mreturn NotFound()
             mreturn OK(result.DateOrdered)
         endmethod
 
@@ -138,6 +154,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.Orders.Find(key)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "DateCompleted"))
                 mreturn NotFound()
             mreturn OK(result.DateCompleted)
         endmethod

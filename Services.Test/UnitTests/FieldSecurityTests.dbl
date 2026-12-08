@@ -1,0 +1,377 @@
+;;*****************************************************************************
+;;
+;; Title:       FieldSecurityTests.dbl
+;;
+;; Description: Tests for field security. In the test repository the TAX_ID
+;;              field of CUSTOMERS has HARMONY_ROLES=Manager, so the TaxId
+;;              property of a customer exists for users with the Manager role
+;;              only. A test request is anonymous unless it has the
+;;              X-Test-Roles header (see Services\TestHeaderAuthentication.dbl).
+;;
+;;*****************************************************************************
+;; THIS CODE WAS HAND CRAFTED
+;;*****************************************************************************
+
+import Microsoft.VisualStudio.TestTools.UnitTesting
+import Newtonsoft.Json.Linq
+import System
+import System.Linq
+import System.Net
+import System.Net.Http
+import System.Text
+
+namespace Services.Test.UnitTests
+
+    {TestClass}
+    public class FieldSecurityTests
+
+        private const Manager, string, "Manager"
+        private const Clerk, string, "Clerk"
+        private const Customers, string, "/odata/v1/Customers"
+
+.region "Reading"
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method RestrictedFieldIsReturnedToTheRoleOnly, void
+        proc
+            data body, string
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, Customers + "?$top=2", ^null, body))
+            Assert.IsTrue(body.Contains('"TaxId"'), "A manager gets TaxId")
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Clerk, HttpMethod.Get, Customers + "?$top=2", ^null, body))
+            Assert.IsFalse(body.Contains("TaxId"), "A user without the role does not get TaxId")
+            Assert.IsTrue(body.Contains('"Name"'), "A user without the role gets the other fields")
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(^null, HttpMethod.Get, Customers + "?$top=2", ^null, body))
+            Assert.IsFalse(body.Contains("TaxId"), "An anonymous user does not get TaxId")
+
+            ;;A single customer, by primary key
+            data oneCustomer = CustomerUrl(FirstCustomerNumber())
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager + ",Clerk", HttpMethod.Get, oneCustomer, ^null, body))
+            Assert.IsTrue(body.Contains('"TaxId"'), "One of the user's roles is enough")
+            Assert.AreEqual(HttpStatusCode.OK, Send("manager", HttpMethod.Get, oneCustomer, ^null, body))
+            Assert.IsFalse(body.Contains("TaxId"), "Role names are case sensitive")
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method RestrictedFieldCanNotBeUsedInAQuery, void
+        proc
+            data body, string
+            data queryOptions, [#]string, new string[#] { "$select=CustomerNumber,TaxId", "$filter=TaxId gt 0", "$orderby=TaxId desc" }
+            data queryOption, string
+            foreach queryOption in queryOptions
+            begin
+                data url = Customers + "?$top=2&" + queryOption
+                Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, url, ^null, body), "Manager: " + queryOption)
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Get, url, ^null, body), "Clerk: " + queryOption)
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(^null, HttpMethod.Get, url, ^null, body), "Anonymous: " + queryOption)
+            end
+
+            ;;Queries that do not use the field work for everybody
+            Assert.AreEqual(HttpStatusCode.OK, Send(Clerk, HttpMethod.Get, Customers + "?$top=2&$select=CustomerNumber,Name&$orderby=Name", ^null, body))
+            Assert.IsFalse(body.Contains("TaxId"))
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method RestrictedFieldIsLeftOutOfExpandedEntities, void
+        proc
+            data body, string
+            data url = "/odata/v1/Orders?$top=1&$expand=REL_Customer"
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, url, ^null, body))
+            Assert.IsTrue(body.Contains('"REL_Customer"') && body.Contains('"TaxId"'), "A manager gets TaxId of the expanded customer")
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Clerk, HttpMethod.Get, url, ^null, body))
+            Assert.IsTrue(body.Contains('"REL_Customer"'), "The customer is expanded")
+            Assert.IsFalse(body.Contains("TaxId"), "A user without the role does not get TaxId of the expanded customer")
+
+            Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Get, "/odata/v1/Orders?$top=1&$expand=REL_Customer($select=TaxId)", ^null, body))
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method RestrictedFieldIsLeftOutOfMetadata, void
+        proc
+            data body, string
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, "/odata/v1/$metadata", ^null, body))
+            Assert.IsTrue(body.Contains('Property Name="TaxId"'), "The metadata for a manager has TaxId")
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(^null, HttpMethod.Get, "/odata/v1/$metadata", ^null, body))
+            Assert.IsFalse(body.Contains('Property Name="TaxId"'), "The metadata for an anonymous user does not have TaxId")
+            Assert.IsTrue(body.Contains('Property Name="CreditLimit"'), "The metadata for an anonymous user has the other fields")
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method PropertyEndpointOfARestrictedFieldIsNotFound, void
+        proc
+            data body, string
+            data customerNumber = FirstCustomerNumber()
+
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, String.Format("{0}({1})/TaxId", Customers, customerNumber), ^null, body))
+            Assert.AreEqual(HttpStatusCode.NotFound, Send(Clerk, HttpMethod.Get, String.Format("{0}({1})/TaxId", Customers, customerNumber), ^null, body))
+            Assert.AreEqual(HttpStatusCode.NotFound, Send(^null, HttpMethod.Get, String.Format("{0}({1})/TaxId", Customers, customerNumber), ^null, body))
+            Assert.AreEqual(HttpStatusCode.OK, Send(Clerk, HttpMethod.Get, String.Format("{0}({1})/Name", Customers, customerNumber), ^null, body))
+        endmethod
+
+.endregion
+
+.region "Writing"
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method PatchCanNotUseARestrictedField, void
+        proc
+            data body, string
+            data customerNumber = 880001
+            data url = CustomerUrl(customerNumber)
+            CreateCustomer(customerNumber, 123456789)
+            try
+            begin
+                ;;Changing the field, and reading it through "test", "copy" and "move", is rejected like an operation on a field that does not exist
+                data patches, [#]string, new string[#] {
+                &   '[{"op":"replace","path":"/TaxId","value":111111111}]',
+                &   '[{"op":"replace","path":"/taxid","value":111111111}]',
+                &   '[{"op":"remove","path":"/TaxId"}]',
+                &   '[{"op":"test","path":"/TaxId","value":123456789}]',
+                &   '[{"op":"test","path":"/TaxId","value":1}]',
+                &   '[{"op":"copy","from":"/TaxId","path":"/ZipCode"}]',
+                &   '[{"op":"move","from":"/TaxId","path":"/ZipCode"}]',
+                &   '[{"op":"replace","path":"/Name","value":"Changed"},{"op":"replace","path":"/TaxId","value":1}]' }
+                data patch, string
+                foreach patch in patches
+                begin
+                    Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Patch, url, patch, body), patch)
+                    Assert.IsTrue(body.Contains("was not found"), patch)
+                    ;;(the answer repeats the operation that was sent, so a value that the caller sent can be in it)
+                    if (!patch.Contains("123456789"))
+                        Assert.IsFalse(body.Contains("123456789"), "The answer does not have the value of the field: " + patch)
+                    data stored = GetCustomer(customerNumber)
+                    Assert.AreEqual(123456789, stored.Value<int>("TaxId"), patch)
+                    Assert.AreEqual("Field security test", stored.Value<string>("Name"), patch)
+                end
+
+                ;;A "test" operation does not tell a right guess from a wrong one
+                data rightGuess, string
+                data wrongGuess, string
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Patch, url, '[{"op":"test","path":"/TaxId","value":123456789}]', rightGuess))
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Patch, url, '[{"op":"test","path":"/TaxId","value":987654321}]', wrongGuess))
+                Assert.AreEqual(rightGuess.Replace("123456789", "N"), wrongGuess.Replace("987654321", "N"))
+
+                ;;Properties that are not part of the entity model can not be used either (they could give the content of a field away)
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(Clerk, HttpMethod.Patch, url, '[{"op":"test","path":"/KEY_CUSTOMER_NUMBER","value":"x"}]', body))
+                Assert.IsTrue(body.Contains("was not found"))
+                Assert.IsFalse(body.Contains(customerNumber.ToString()), "The answer does not have the value of the property")
+
+                ;;The fields that the user can see can be patched
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Clerk, HttpMethod.Patch, url, '[{"op":"replace","path":"/Name","value":"Patched by a clerk"}]', body))
+                data afterClerk = GetCustomer(customerNumber)
+                Assert.AreEqual("Patched by a clerk", afterClerk.Value<string>("Name"))
+                Assert.AreEqual(123456789, afterClerk.Value<int>("TaxId"))
+
+                ;;A manager can patch the field
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Manager, HttpMethod.Patch, url, '[{"op":"replace","path":"/TaxId","value":222222222}]', body))
+                Assert.AreEqual(222222222, GetCustomer(customerNumber).Value<int>("TaxId"))
+            end
+            finally
+            begin
+                DeleteCustomer(customerNumber)
+            end
+            endtry
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method PutKeepsARestrictedField, void
+        proc
+            data body, string
+            data customerNumber = 880002
+            data url = CustomerUrl(customerNumber)
+            CreateCustomer(customerNumber, 123456789)
+            try
+            begin
+                ;;A user who can not see the field reads the customer, changes it and sends it back
+                Assert.AreEqual(HttpStatusCode.OK, Send(Clerk, HttpMethod.Get, url, ^null, body))
+                data clerkCustomer = Entity(body)
+                Assert.IsFalse(clerkCustomer.ContainsKey("TaxId"))
+                SetValue(clerkCustomer, "Name", new JValue("Put by a clerk"))
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Clerk, HttpMethod.Put, url, clerkCustomer.ToString(), body), body)
+                data stored = GetCustomer(customerNumber)
+                Assert.AreEqual("Put by a clerk", stored.Value<string>("Name"))
+                Assert.AreEqual(123456789, stored.Value<int>("TaxId"), "The stored TaxId is kept")
+
+                ;;A value that such a user sends for the field is ignored, even one that is not valid
+                SetValue(clerkCustomer, "TaxId", new JValue(333333333))
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Clerk, HttpMethod.Put, url, clerkCustomer.ToString(), body), body)
+                Assert.AreEqual(123456789, GetCustomer(customerNumber).Value<int>("TaxId"))
+                SetValue(clerkCustomer, "TaxId", new JValue(-5))
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Clerk, HttpMethod.Put, url, clerkCustomer.ToString(), body), body)
+                Assert.AreEqual(123456789, GetCustomer(customerNumber).Value<int>("TaxId"))
+
+                ;;A manager changes the field, and the field is validated for a manager
+                data managerCustomer = GetCustomer(customerNumber)
+                SetValue(managerCustomer, "TaxId", new JValue(444444444))
+                Assert.AreEqual(HttpStatusCode.NoContent, Send(Manager, HttpMethod.Put, url, managerCustomer.ToString(), body), body)
+                Assert.AreEqual(444444444, GetCustomer(customerNumber).Value<int>("TaxId"))
+                SetValue(managerCustomer, "TaxId", new JValue(-5))
+                Assert.AreEqual(HttpStatusCode.BadRequest, Send(Manager, HttpMethod.Put, url, managerCustomer.ToString(), body))
+                Assert.AreEqual(444444444, GetCustomer(customerNumber).Value<int>("TaxId"))
+            end
+            finally
+            begin
+                DeleteCustomer(customerNumber)
+            end
+            endtry
+        endmethod
+
+        {TestMethod}
+        {TestCategory("Field Security")}
+        public method NewEntityDoesNotGetARestrictedFieldFromAUserWithoutTheRole, void
+        proc
+            data body, string
+            data putNumber = 880003
+            data postedByClerk = 0
+            data postedByManager = 0
+            data newCustomer = Entity(FirstCustomerBody())
+            SetValue(newCustomer, "Name", new JValue("Field security test"))
+            SetValue(newCustomer, "TaxId", new JValue(555555555))
+            try
+            begin
+                ;;PUT of a customer that does not exist yet
+                SetValue(newCustomer, "CustomerNumber", new JValue(putNumber))
+                Assert.AreEqual(HttpStatusCode.Created, Send(Clerk, HttpMethod.Put, CustomerUrl(putNumber), newCustomer.ToString(), body), body)
+                Assert.IsFalse(body.Contains("TaxId"), "The answer to a user without the role does not have TaxId")
+                Assert.AreEqual(0, GetCustomer(putNumber).Value<int>("TaxId"), "The value that was sent is not stored")
+
+                ;;POST
+                newCustomer.Remove("CustomerNumber")
+                Assert.AreEqual(HttpStatusCode.Created, Send(Clerk, HttpMethod.Post, Customers, newCustomer.ToString(), body), body)
+                Assert.IsFalse(body.Contains("TaxId"), "The answer to a user without the role does not have TaxId")
+                postedByClerk = Entity(body).Value<int>("CustomerNumber")
+                Assert.AreEqual(0, GetCustomer(postedByClerk).Value<int>("TaxId"), "The value that was sent is not stored")
+
+                Assert.AreEqual(HttpStatusCode.Created, Send(Manager, HttpMethod.Post, Customers, newCustomer.ToString(), body), body)
+                postedByManager = Entity(body).Value<int>("CustomerNumber")
+                Assert.AreEqual(555555555, GetCustomer(postedByManager).Value<int>("TaxId"), "A manager sets the field")
+            end
+            finally
+            begin
+                DeleteCustomer(putNumber)
+                if (postedByClerk > 0)
+                    DeleteCustomer(postedByClerk)
+                if (postedByManager > 0)
+                    DeleteCustomer(postedByManager)
+            end
+            endtry
+        endmethod
+
+.endregion
+
+.region "Helpers"
+
+        ;;Send a request as a user who has the given roles (^null for an anonymous user).
+        ;;Returns the status code and the body of the response.
+        private static method Send, HttpStatusCode
+            required in roles, string
+            required in verb, @HttpMethod
+            required in url, string
+            required in requestBody, string
+            out responseBody, string
+        proc
+            disposable data client = UnitTestEnvironment.Server.CreateClient()
+            if (roles != ^null)
+                client.DefaultRequestHeaders.Add("X-Test-Roles", roles)
+
+            disposable data request = new HttpRequestMessage(verb, url)
+            if (requestBody != ^null)
+            begin
+                data contentType, string, "application/json"
+                if (verb == HttpMethod.Patch)
+                    contentType = "application/json-patch+json"
+                request.Content = new StringContent(requestBody, Encoding.UTF8, contentType)
+            end
+
+            disposable data response = client.SendAsync(request).Result
+            responseBody = response.Content.ReadAsStringAsync().Result
+            mreturn response.StatusCode
+        endmethod
+
+        private static method CustomerUrl, string
+            required in customerNumber, int
+        proc
+            mreturn String.Format("{0}(CustomerNumber={1})", Customers, customerNumber)
+        endmethod
+
+        ;;An entity from a response, without the OData annotations
+        private static method Entity, @JObject
+            required in json, string
+        proc
+            data result = JObject.Parse(json)
+            data annotation, @JProperty
+            foreach annotation in result.Properties().Where(lambda(member) { member.Name.StartsWith("@") }).ToList()
+                annotation.Remove()
+            mreturn result
+        endmethod
+
+        private static method SetValue, void
+            required in target, @JObject
+            required in name, string
+            required in value, @JToken
+        proc
+            target.Remove(name)
+            target.Add(name, value)
+        endmethod
+
+        ;;The first customer in the file, as a manager sees it
+        private static method FirstCustomerBody, string
+        proc
+            data body, string
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, Customers + "?$top=1", ^null, body), body)
+            mreturn JObject.Parse(body).Value<JArray>("value").First.ToString()
+        endmethod
+
+        private static method FirstCustomerNumber, int
+        proc
+            mreturn JObject.Parse(FirstCustomerBody()).Value<int>("CustomerNumber")
+        endmethod
+
+        ;;A customer as a manager sees it
+        private static method GetCustomer, @JObject
+            required in customerNumber, int
+        proc
+            data body, string
+            Assert.AreEqual(HttpStatusCode.OK, Send(Manager, HttpMethod.Get, CustomerUrl(customerNumber), ^null, body), body)
+            mreturn Entity(body)
+        endmethod
+
+        ;;Create a customer for a test (a copy of the first customer, with its own number, name and tax ID)
+        private static method CreateCustomer, void
+            required in customerNumber, int
+            required in taxId, int
+        proc
+            data body, string
+            data customer = Entity(FirstCustomerBody())
+            SetValue(customer, "CustomerNumber", new JValue(customerNumber))
+            SetValue(customer, "Name", new JValue("Field security test"))
+            SetValue(customer, "TaxId", new JValue(taxId))
+            DeleteCustomer(customerNumber)
+            Assert.AreEqual(HttpStatusCode.Created, Send(Manager, HttpMethod.Put, CustomerUrl(customerNumber), customer.ToString(), body), body)
+        endmethod
+
+        private static method DeleteCustomer, void
+            required in customerNumber, int
+        proc
+            data body, string
+            data status = Send(Manager, HttpMethod.Delete, CustomerUrl(customerNumber), ^null, body)
+        endmethod
+
+.endregion
+
+    endclass
+
+endnamespace
