@@ -17,6 +17,7 @@ import Microsoft.AspNetCore.OData.Results
 import Microsoft.AspNetCore.OData.Formatter
 import Microsoft.AspNetCore.Http
 import Microsoft.AspNetCore.Mvc
+import Harmony.OData
 
 namespace Services.Controllers
 
@@ -38,6 +39,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.Testcarowner1s.Find(key)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "Name"))
                 mreturn NotFound()
             mreturn OK(result.Name)
         endmethod

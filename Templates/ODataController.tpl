@@ -53,6 +53,9 @@ import Microsoft.AspNetCore.Authorization
 import Microsoft.AspNetCore.Http
 import Microsoft.OData
 import Microsoft.AspNetCore.JsonPatch
+<IF DEFINED_ENABLE_FIELD_SECURITY>
+import Microsoft.AspNetCore.JsonPatch.Operations
+</IF DEFINED_ENABLE_FIELD_SECURITY>
 import Microsoft.AspNetCore.Mvc
 import Microsoft.AspNetCore.OData.Routing.Controllers
 import Microsoft.AspNetCore.OData.Routing.Attributes
@@ -440,6 +443,11 @@ namespace <NAMESPACE>
             {FromBody}
             required in a<StructureNoplural>, @<StructureNoplural>
         proc
+  <IF DEFINED_ENABLE_FIELD_SECURITY>
+            ;;The caller can not set the fields that they are not allowed to see, and the response leaves them out
+            FieldSecurity.SecureEntity(this.Request, ModelState, a<StructureNoplural>)
+
+  </IF DEFINED_ENABLE_FIELD_SECURITY>
             ;;Remove the primary key fields from ModelState
 ;//
 ;// ISAM
@@ -520,6 +528,11 @@ namespace <NAMESPACE>
             {FromBody}
             required in a<StructureNoplural>, @<StructureNoplural>
         proc
+        <IF DEFINED_ENABLE_FIELD_SECURITY>
+            ;;The caller can not set the fields that they are not allowed to see, and the response leaves them out
+            FieldSecurity.SecureEntity(this.Request, ModelState, a<StructureNoplural>)
+
+        </IF DEFINED_ENABLE_FIELD_SECURITY>
         <IF NOT STRUCTURE_HAS_UNIQUE_KEY>
             ;;Ensure that the key values in the URI win over any data that may be in the model object
       <SEGMENT_LOOP>
@@ -552,6 +565,10 @@ namespace <NAMESPACE>
                 end
                 else
                 begin
+                  <IF DEFINED_ENABLE_FIELD_SECURITY>
+                    ;;In the stored record those fields keep their values
+                    FieldSecurity.KeepRestrictedValues(this.User, a<StructureNoplural>, existing)
+                  </IF DEFINED_ENABLE_FIELD_SECURITY>
                     a<StructureNoplural>.CopyTo(existing)
                     _DbContext.SaveChanges()
                     mreturn NoContent()
@@ -638,6 +655,17 @@ namespace <NAMESPACE>
                 if(<structureNoplural>ToUpdate == ^null)
                     mreturn NotFound()
 
+              <IF DEFINED_ENABLE_FIELD_SECURITY>
+                ;;An operation can only use what the caller can read. One that uses a field which the caller is not allowed to see is rejected, like one that uses a field which does not exist
+                data patchOperation, @Operation<<StructureNoplural>>
+                foreach patchOperation in a<StructureNoplural>.Operations
+                begin
+                    data restrictedField = FieldSecurity.FindRestrictedField(this.Request, ^typeof(<StructureNoplural>), a<StructureNoplural>.ContractResolver, patchOperation.path, patchOperation.from, patchOperation.value)
+                    if(restrictedField != ^null)
+                        mreturn BadRequest(string.Format("Error applying patch document: error message The target location specified by path segment '{0}' was not found., caused by {1}", restrictedField, JsonConvert.SerializeObject(patchOperation)))
+                end
+
+              </IF DEFINED_ENABLE_FIELD_SECURITY>
                 ;;Apply the changes to the <structureNoplural> we read
                 <IF STRUCTURE_HAS_UNIQUE_KEY>
                 a<StructureNoplural>.ApplyTo(<structureNoplural>ToUpdate, lambda(error) { patchError = error })

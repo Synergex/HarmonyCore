@@ -17,6 +17,7 @@ import Microsoft.AspNetCore.OData.Results
 import Microsoft.AspNetCore.OData.Formatter
 import Microsoft.AspNetCore.Http
 import Microsoft.AspNetCore.Mvc
+import Harmony.OData
 
 namespace Services.Controllers
 
@@ -41,6 +42,9 @@ namespace Services.Controllers
             data result = _DbContext.OrderItems.Find(aOrderNumber,aItemNumber)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "ItemOrdered"))
+                mreturn NotFound()
             mreturn OK(result.ItemOrdered)
         endmethod
 
@@ -62,6 +66,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.OrderItems.Find(aOrderNumber,aItemNumber)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "QuantityOrdered"))
                 mreturn NotFound()
             mreturn OK(result.QuantityOrdered)
         endmethod
@@ -85,6 +92,9 @@ namespace Services.Controllers
             data result = _DbContext.OrderItems.Find(aOrderNumber,aItemNumber)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "UnitPrice"))
+                mreturn NotFound()
             mreturn OK(result.UnitPrice)
         endmethod
 
@@ -107,6 +117,9 @@ namespace Services.Controllers
             data result = _DbContext.OrderItems.Find(aOrderNumber,aItemNumber)
             if (result==^null)
                 mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "DateShipped"))
+                mreturn NotFound()
             mreturn OK(result.DateShipped)
         endmethod
 
@@ -128,6 +141,9 @@ namespace Services.Controllers
         proc
             data result = _DbContext.OrderItems.Find(aOrderNumber,aItemNumber)
             if (result==^null)
+                mreturn NotFound()
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "InvoiceNumber"))
                 mreturn NotFound()
             mreturn OK(result.InvoiceNumber)
         endmethod

@@ -1,0 +1,63 @@
+;;*****************************************************************************
+;;
+;; Title:       TestHeaderAuthentication.dbl
+;;
+;; Description: A login for tests. A request that has an X-Test-Roles header is
+;;              treated as a request from an authenticated user who has the
+;;              roles listed in the header (separated by commas). A request
+;;              without the header is anonymous.
+;;
+;;              This service exists to test Harmony Core. Do not copy this into
+;;              a real service: anyone could claim any role.
+;;
+;;*****************************************************************************
+;; THIS CODE WAS HAND CRAFTED
+;;*****************************************************************************
+
+import System
+import System.Security.Claims
+import System.Text.Encodings.Web
+import System.Threading.Tasks
+import Microsoft.AspNetCore.Authentication
+import Microsoft.Extensions.Logging
+import Microsoft.Extensions.Options
+import Microsoft.Extensions.Primitives
+
+namespace Services
+
+    public class TestHeaderAuthenticationHandler extends AuthenticationHandler<AuthenticationSchemeOptions>
+
+        public static SchemeName, string, "TestHeader"
+        public static RolesHeader, string, "X-Test-Roles"
+
+        public method TestHeaderAuthenticationHandler
+            options, @IOptionsMonitor<AuthenticationSchemeOptions>
+            logger, @ILoggerFactory
+            encoder, @UrlEncoder
+            parent(options, logger, encoder)
+        proc
+        endmethod
+
+        protected override method HandleAuthenticateAsync, @Task<AuthenticateResult>
+        proc
+            data roleValues, StringValues
+            if (!Request.Headers.TryGetValue(RolesHeader, roleValues))
+                mreturn Task.FromResult<AuthenticateResult>(AuthenticateResult.NoResult())
+
+            data identity = new ClaimsIdentity(SchemeName)
+            identity.AddClaim(new Claim(ClaimTypes.Name, "Test user"))
+
+            data roleName, string
+            foreach roleName in roleValues.ToString().Split(new string[#] { "," }, StringSplitOptions.RemoveEmptyEntries)
+            begin
+                if (!String.IsNullOrWhiteSpace(roleName))
+                    identity.AddClaim(new Claim(ClaimTypes.Role, roleName.Trim()))
+            end
+
+            data ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)
+            mreturn Task.FromResult<AuthenticateResult>(AuthenticateResult.Success(ticket))
+        endmethod
+
+    endclass
+
+endnamespace

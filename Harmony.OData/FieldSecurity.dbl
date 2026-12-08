@@ -1,0 +1,594 @@
+import System
+import System.Collections
+import System.Collections.Concurrent
+import System.Collections.Generic
+import System.Linq
+import System.Reflection
+import System.Runtime.CompilerServices
+import System.Security.Claims
+import Harmony.Core
+import Microsoft.AspNetCore.Http
+import Microsoft.AspNetCore.Mvc.ModelBinding
+import Microsoft.AspNetCore.OData.Extensions
+import Microsoft.OData.Edm
+import Microsoft.OData.UriParser
+import Newtonsoft.Json.Linq
+import Newtonsoft.Json.Serialization
+
+namespace Harmony.OData
+
+    ;;; <summary>
+    ;;; Field level security. A property that carries an {AuthorizeField} attribute is only
+    ;;; visible to callers who are authenticated and, if the attribute names roles, have one
+    ;;; of those roles. For every other caller the property does not exist: it is left out of
+    ;;; the entity data model that their requests are answered with, and it can not be changed.
+    ;;; </summary>
+    public static class FieldSecurity
+
+        ;;Entity data models that have been built, for each EDM builder (so for each service)
+        private static mModelCaches, @ConditionalWeakTable<IEdmBuilder, FieldSecurityModels>, new ConditionalWeakTable<IEdmBuilder, FieldSecurityModels>()
+        ;;The properties that carry an {AuthorizeField} attribute, for each type
+        private static mAuthorizeFields, @ConcurrentDictionary<Type, List<PropertyInfo>>, new ConcurrentDictionary<Type, List<PropertyInfo>>()
+        ;;The properties that hold other entities (the navigation properties), for each type
+        private static mEntityProperties, @ConcurrentDictionary<Type, List<PropertyInfo>>, new ConcurrentDictionary<Type, List<PropertyInfo>>()
+        private static mDefaultContractResolver, @IContractResolver, new DefaultContractResolver()
+
+.region "Reading"
+
+        ;;; <summary>
+        ;;; Get the entity data model for the caller of a request. It has no properties that the caller is not allowed to see.
+        ;;; </summary>
+        ;;; <param name="request">The request</param>
+        ;;; <returns>The model, which is built when the first caller with these roles arrives</returns>
+        public static method GetSecureModel, @IEdmModel
+            request, @HttpRequest
+        proc
+            data services = request.HttpContext.RequestServices
+            data edmBuilder = ^as(services.GetService(^typeof(IEdmBuilder)), @IEdmBuilder)
+            if (edmBuilder == ^null)
+                throw new InvalidOperationException("Field security needs an IEdmBuilder service, to build the entity data model for the roles of the caller.")
+
+            data models = mModelCaches.GetOrCreateValue(edmBuilder)
+
+            ;;Building a model shows which roles the {AuthorizeField} attributes ask for, so the
+            ;;first model of a service is built before the roles of the caller are looked at
+            if (models.Models.IsEmpty)
+                models.Models.GetOrAdd("anonymous", lambda(key) { BuildModel(models, edmBuilder, services, new string[0], false) })
+
+            data isAuthenticated, boolean
+            data callerRoles = GetCallerRoles(request.HttpContext.User, isAuthenticated)
+
+            ;;Callers share a model unless they differ in a role that an {AuthorizeField} attribute asks for.
+            ;;This keeps the number of models small, whatever other roles the callers have.
+            data fieldRoles, [#]string, new string[0]
+            data modelKey, string, "anonymous"
+            if (isAuthenticated)
+            begin
+                fieldRoles = callerRoles.Where(lambda(role) { models.FieldRoles.ContainsKey(role) }).OrderBy(lambda(role) { role }, StringComparer.Ordinal).ToArray()
+                modelKey = "authenticated" + String.Concat(fieldRoles.Select(lambda(role) { String.Format("|{0}:{1}", role.Length, role) }))
+            end
+
+            mreturn models.Models.GetOrAdd(modelKey, lambda(key) { BuildModel(models, edmBuilder, services, fieldRoles, isAuthenticated) })
+        endmethod
+
+        private static method BuildModel, @IEdmModel
+            models, @FieldSecurityModels
+            edmBuilder, @IEdmBuilder
+            services, @IServiceProvider
+            roles, [#]string
+            isAuthenticated, boolean
+        proc
+            data modelBuilder = new HarmonyODataModelBuilder(services, roles, isAuthenticated)
+            data secureModel, @IEdmModel
+            try
+            begin
+                secureModel = edmBuilder.BuildModel(modelBuilder)
+            end
+            catch (e, @Exception)
+            begin
+                throw new InvalidOperationException("Field security could not build the entity data model for the caller. If a field that carries {AuthorizeField} is part of a key: a field of a primary key can not be restricted, and a field of an alternate key needs an EdmBuilder that was generated with field security enabled, by the current templates.", e)
+            end
+            endtry
+
+            data fieldRole, string
+            foreach fieldRole in modelBuilder.FieldRoles
+                models.FieldRoles.TryAdd(fieldRole, true)
+
+            mreturn secureModel
+        endmethod
+
+        ;;; <summary>
+        ;;; Make an OData request use the entity data model for its caller, so that the query options are
+        ;;; checked against that model and the response is written with it.
+        ;;; Call it after the request body has been read: the body is read with the model of the route.
+        ;;; </summary>
+        ;;; <param name="request">The request</param>
+        ;;; <returns>False if the request addresses a property that the caller is not allowed to see</returns>
+        public static method SecureRequest, boolean
+            request, @HttpRequest
+        proc
+            data feature = request.ODataFeature()
+            ;;Nothing to do for a request that is not an OData request
+            if (feature.Path == ^null)
+                mreturn true
+
+            data secureModel = GetSecureModel(request)
+            if (feature.Path.Any(lambda(segment) { UsesRestrictedProperty(segment, secureModel) }))
+                mreturn false
+
+            feature.Model = secureModel
+            mreturn true
+        endmethod
+
+        ;;Does a segment of an OData path name a property that the caller's model does not have?
+        private static method UsesRestrictedProperty, boolean
+            segment, @ODataPathSegment
+            secureModel, @IEdmModel
+        proc
+            data propertySegment = ^as(segment, @PropertySegment)
+            if (propertySegment != ^null)
+                mreturn IsMissing(secureModel, propertySegment.Property.DeclaringType, propertySegment.Property.Name)
+
+            data navigationSegment = ^as(segment, @NavigationPropertySegment)
+            if (navigationSegment != ^null)
+                mreturn IsMissing(secureModel, navigationSegment.NavigationProperty.DeclaringType, navigationSegment.NavigationProperty.Name)
+
+            data linkSegment = ^as(segment, @NavigationPropertyLinkSegment)
+            if (linkSegment != ^null)
+                mreturn IsMissing(secureModel, linkSegment.NavigationProperty.DeclaringType, linkSegment.NavigationProperty.Name)
+
+            ;;A key or an alternate key that is made of a property the caller is not allowed to see
+            data keySegment = ^as(segment, @KeySegment)
+            if (keySegment != ^null)
+            begin
+                data keyType = ^as(keySegment.EdmType, @IEdmStructuredType)
+                if (keyType != ^null)
+                    mreturn keySegment.Keys.Any(lambda(keyPart) { keyType.FindProperty(keyPart.Key) != ^null && IsMissing(secureModel, keyType, keyPart.Key) })
+            end
+
+            mreturn false
+        endmethod
+
+        private static method IsMissing, boolean
+            secureModel, @IEdmModel
+            declaringType, @IEdmStructuredType
+            propertyName, string
+        proc
+            data secureType = ^as(secureModel.FindDeclaredType(declaringType.FullTypeName()), @IEdmStructuredType)
+            mreturn secureType == ^null || secureType.FindProperty(propertyName) == ^null
+        endmethod
+
+        ;;; <summary>
+        ;;; Declare an alternate key of an entity type while an entity data model is being built.
+        ;;; A model for a caller who is not allowed to see one of the fields of the key does not
+        ;;; have that field, and does not get the key: for that caller the key does not exist.
+        ;;; </summary>
+        ;;; <param name="model">The model that is being built</param>
+        ;;; <param name="entityType">The entity type</param>
+        ;;; <param name="fieldNames">The names of the fields that make up the key</param>
+        public static method AddAlternateKey, void
+            model, @EdmModel
+            entityType, @IEdmEntityType
+            fieldNames, [#]string
+        proc
+            data alternateKey = new Dictionary<string, IEdmProperty>()
+            data fieldName, string
+            foreach fieldName in fieldNames
+            begin
+                data keyProperty = entityType.FindProperty(fieldName)
+                if (keyProperty == ^null)
+                    mreturn
+
+                alternateKey.Add(fieldName, keyProperty)
+            end
+            model.AddAlternateKeyAnnotation(entityType, alternateKey)
+        endmethod
+
+.endregion
+
+.region "Writing"
+
+        ;;; <summary>
+        ;;; Get the properties of a type that the caller is not allowed to see.
+        ;;; </summary>
+        ;;; <param name="user">The caller</param>
+        ;;; <param name="entityType">The type</param>
+        public static method GetRestrictedProperties, @List<PropertyInfo>
+            user, @ClaimsPrincipal
+            entityType, @Type
+        proc
+            data restricted = new List<PropertyInfo>()
+            data authorizeFields = GetAuthorizeFields(entityType)
+            if (authorizeFields.Count > 0)
+            begin
+                data isAuthenticated, boolean
+                data callerRoles = GetCallerRoles(user, isAuthenticated)
+                data propInfo, @PropertyInfo
+                foreach propInfo in authorizeFields
+                begin
+                    if (!propInfo.GetCustomAttribute<AuthorizeFieldAttribute>().IsVisibleTo(isAuthenticated, callerRoles))
+                        restricted.Add(propInfo)
+                end
+            end
+            mreturn restricted
+        endmethod
+
+        ;;; <summary>
+        ;;; For a request with an entity that is to be created or is to replace a stored one (POST and PUT).
+        ;;; The caller can not set the fields that they are not allowed to see: those fields get the
+        ;;; values of a new entity, whatever was sent, and are not validated. The same goes for the
+        ;;; entities that were sent inside the entity. The response is written with the entity data
+        ;;; model for the caller, so it does not have those fields either.
+        ;;; </summary>
+        ;;; <param name="request">The request</param>
+        ;;; <param name="modelState">The model state of the request</param>
+        ;;; <param name="entity">The entity that the caller sent</param>
+        public static method SecureEntity, void
+            request, @HttpRequest
+            modelState, @ModelStateDictionary
+            entity, @Object
+        proc
+            ;;The body has been read by now, so the rest of the request can use the model for the caller
+            data feature = request.ODataFeature()
+            if (feature.Path != ^null)
+                feature.Model = GetSecureModel(request)
+
+            if (entity != ^null)
+                ClearRestrictedValues(request.HttpContext.User, modelState, entity, String.Empty, new HashSet<Object>(ReferenceEqualityComparer.Instance))
+        endmethod
+
+        private static method ClearRestrictedValues, void
+            user, @ClaimsPrincipal
+            modelState, @ModelStateDictionary
+            entity, @Object
+            modelStatePrefix, string
+            visited, @HashSet<Object>
+        proc
+            if (!visited.Add(entity))
+                mreturn
+
+            data entityType = entity.GetType()
+            data restricted = GetRestrictedProperties(user, entityType)
+            if (restricted.Count > 0)
+            begin
+                CopyValues(restricted, Activator.CreateInstance(entityType), entity)
+
+                data propInfo, @PropertyInfo
+                foreach propInfo in restricted
+                    modelState.Remove(modelStatePrefix + propInfo.Name)
+            end
+
+            ;;The entities that were sent inside this one
+            data entityProperty, @PropertyInfo
+            foreach entityProperty in GetEntityProperties(entityType)
+            begin
+                data related = entityProperty.GetValue(entity)
+                data relatedEntity = ^as(related, @DataObjectBase)
+                data relatedEntities = ^as(related, @IEnumerable)
+                if (relatedEntity != ^null) then
+                    ClearRestrictedValues(user, modelState, relatedEntity, modelStatePrefix + entityProperty.Name + ".", visited)
+                else if (relatedEntities != ^null)
+                begin
+                    data position, int, 0
+                    data element, @Object
+                    foreach element in relatedEntities
+                    begin
+                        if (element != ^null)
+                            ClearRestrictedValues(user, modelState, element, String.Format("{0}{1}[{2}].", modelStatePrefix, entityProperty.Name, position), visited)
+                        position += 1
+                    end
+                end
+            end
+        endmethod
+
+        ;;; <summary>
+        ;;; For an entity that a caller sent to replace a stored one (PUT). The fields that the caller
+        ;;; is not allowed to see keep the values that are stored.
+        ;;; </summary>
+        ;;; <param name="user">The caller</param>
+        ;;; <param name="entity">The entity that the caller sent</param>
+        ;;; <param name="stored">The stored entity that is going to be replaced</param>
+        public static method KeepRestrictedValues, void
+            user, @ClaimsPrincipal
+            entity, @Object
+            stored, @Object
+        proc
+            if (entity == ^null || stored == ^null)
+                mreturn
+
+            CopyValues(GetRestrictedProperties(user, entity.GetType()), stored, entity)
+        endmethod
+
+        ;;; <summary>
+        ;;; For an operation of a JSON Patch document (PATCH). An operation can only use what the caller
+        ;;; can read: the properties that the entity data model for the caller has. Does this operation
+        ;;; use anything else, to change it ("path", "value") or to read it ("from")? That is the case for
+        ;;; a field that the caller is not allowed to see, and for a property that is not part of the model
+        ;;; at all (through such a property the content of a field could be read or changed as well).
+        ;;; </summary>
+        ;;; <param name="request">The request</param>
+        ;;; <param name="entityType">The type of the entity that is being patched</param>
+        ;;; <param name="contractResolver">The contract resolver of the patch document</param>
+        ;;; <param name="patchPath">The "path" of the operation (a JSON pointer, for example "/TaxId")</param>
+        ;;; <param name="fromPath">The "from" of the operation; ^null if it has none</param>
+        ;;; <param name="patchValue">The "value" of the operation; ^null if it has none</param>
+        ;;; <returns>The name that the operation is not allowed to use, or ^null if there is none</returns>
+        public static method FindRestrictedField, string
+            request, @HttpRequest
+            entityType, @Type
+            contractResolver, @IContractResolver
+            patchPath, string
+            fromPath, string
+            patchValue, @Object
+        proc
+            data isAuthenticated, boolean
+            data rules = new JsonPatchRules()
+            rules.SecureModel = GetSecureModel(request)
+            rules.CallerRoles = GetCallerRoles(request.HttpContext.User, isAuthenticated)
+            rules.IsAuthenticated = isAuthenticated
+            rules.Resolver = contractResolver
+            if (rules.Resolver == ^null)
+                rules.Resolver = mDefaultContractResolver
+
+            data targetType, @Type
+            data restrictedField = rules.FindInPath(entityType, patchPath, targetType)
+            if (restrictedField == ^null)
+                restrictedField = rules.FindInValue(targetType, patchValue)
+            if (restrictedField == ^null)
+                restrictedField = rules.FindInPath(entityType, fromPath, targetType)
+            mreturn restrictedField
+        endmethod
+
+        ;;; <summary>
+        ;;; Is the caller allowed to see a property of a type?
+        ;;; </summary>
+        ;;; <param name="user">The caller</param>
+        ;;; <param name="entityType">The type</param>
+        ;;; <param name="propertyName">The name of the property</param>
+        public static method IsVisible, boolean
+            user, @ClaimsPrincipal
+            entityType, @Type
+            propertyName, string
+        proc
+            mreturn !GetRestrictedProperties(user, entityType).Any(lambda(propInfo) { propInfo.Name == propertyName })
+        endmethod
+
+        ;;Give properties of one object the values that they have in another object of the same type
+        private static method CopyValues, void
+            properties, @List<PropertyInfo>
+            source, @Object
+            target, @Object
+        proc
+            data sourceRecord = ^as(source, @DataObjectBase)
+            data targetRecord = ^as(target, @DataObjectBase)
+            data propInfo, @PropertyInfo
+            foreach propInfo in properties
+            begin
+                data fieldInfo, @FieldDataDefinition, ^null
+                if (sourceRecord != ^null && targetRecord != ^null)
+                    fieldInfo = targetRecord.Metadata.NullableGetFieldByName(propInfo.Name)
+
+                if (fieldInfo != ^null) then
+                begin
+                    ;;A field of a Synergy record is copied the way it is stored, without converting it
+                    data fieldPosition = fieldInfo.StructurePosition
+                    data fieldSize = fieldInfo.ElementSize
+                    targetRecord.InternalSynergyRecord(lambda(recData, grfaData) { CopyField(recData, sourceRecord.SynergyRecord, fieldPosition, fieldSize) })
+                end
+                else if (propInfo.CanRead && propInfo.CanWrite)
+                    propInfo.SetValue(target, propInfo.GetValue(source))
+            end
+        endmethod
+
+        private static method CopyField, void
+            inout targetData, a
+            in sourceData, a
+            in fieldPosition, int
+            in fieldSize, int
+        proc
+            targetData(fieldPosition:fieldSize) = sourceData(fieldPosition:fieldSize)
+        endmethod
+
+.endregion
+
+        ;;The roles of a caller, and whether the caller is authenticated
+        private static method GetCallerRoles, @HashSet<String>
+            user, @ClaimsPrincipal
+            out isAuthenticated, boolean
+        proc
+            data callerRoles = new HashSet<String>()
+            isAuthenticated = false
+            if (user != ^null)
+            begin
+                data identity, @ClaimsIdentity
+                foreach identity in user.Identities
+                begin
+                    if (identity.IsAuthenticated)
+                        isAuthenticated = true
+
+                    data roleClaim, @Claim
+                    foreach roleClaim in identity.FindAll(identity.RoleClaimType)
+                        callerRoles.Add(roleClaim.Value)
+                end
+            end
+            mreturn callerRoles
+        endmethod
+
+        private static method GetAuthorizeFields, @List<PropertyInfo>
+            entityType, @Type
+        proc
+            lambda findAuthorizeFields(typeToSearch)
+            begin
+                data authorizeFields = new List<PropertyInfo>()
+                data propInfo, @PropertyInfo
+                foreach propInfo in typeToSearch.GetProperties()
+                begin
+                    if (propInfo.GetCustomAttribute<AuthorizeFieldAttribute>() != ^null)
+                        authorizeFields.Add(propInfo)
+                end
+                mreturn authorizeFields
+            end
+
+            mreturn mAuthorizeFields.GetOrAdd(entityType, findAuthorizeFields)
+        endmethod
+
+        ;;The properties of a type that hold other entities
+        private static method GetEntityProperties, @List<PropertyInfo>
+            entityType, @Type
+        proc
+            lambda findEntityProperties(typeToSearch)
+            begin
+                data entityProperties = new List<PropertyInfo>()
+                data propInfo, @PropertyInfo
+                foreach propInfo in typeToSearch.GetProperties()
+                begin
+                    data valueType = propInfo.PropertyType
+                    if (valueType.IsGenericType && ^typeof(IEnumerable).IsAssignableFrom(valueType))
+                        valueType = valueType.GetGenericArguments().First()
+
+                    if (propInfo.CanRead && propInfo.GetIndexParameters().Length == 0 && ^typeof(DataObjectBase).IsAssignableFrom(valueType))
+                        entityProperties.Add(propInfo)
+                end
+                mreturn entityProperties
+            end
+
+            mreturn mEntityProperties.GetOrAdd(entityType, findEntityProperties)
+        endmethod
+
+    endclass
+
+    ;;What an operation of a JSON Patch document may use, for one caller
+    class JsonPatchRules
+        public SecureModel, @IEdmModel
+        public IsAuthenticated, boolean
+        public CallerRoles, @HashSet<String>
+        public Resolver, @IContractResolver
+
+        ;;Is a property of a type hidden from the caller?
+        public method IsHidden, boolean
+            ownerType, @Type
+            jsonProperty, @JsonProperty
+        proc
+            data propInfo = jsonProperty.DeclaringType.GetProperty(jsonProperty.UnderlyingName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            if (propInfo == ^null)
+                mreturn true
+
+            data authFieldAttr = propInfo.GetCustomAttribute<AuthorizeFieldAttribute>()
+            if (authFieldAttr != ^null && !authFieldAttr.IsVisibleTo(IsAuthenticated, CallerRoles))
+                mreturn true
+
+            ;;What the entity data model for the caller does not have, the caller can not read
+            data edmType = ^as(SecureModel.FindDeclaredType(ownerType.FullName), @IEdmStructuredType)
+            mreturn edmType == ^null || !edmType.Properties().Any(lambda(edmProperty) { String.Equals(edmProperty.Name, propInfo.Name, StringComparison.OrdinalIgnoreCase) })
+        endmethod
+
+        ;;Follow a path through the types, the way the patch document is going to.
+        ;;Returns the segment that names a hidden property, and the type that the path leads to.
+        public method FindInPath, string
+            entityType, @Type
+            patchPath, string
+            out targetType, @Type
+        proc
+            targetType = entityType
+            if (String.IsNullOrEmpty(patchPath))
+                mreturn ^null
+
+            data rawSegment, string
+            foreach rawSegment in patchPath.Split(new string[#] { "/" }, StringSplitOptions.RemoveEmptyEntries)
+            begin
+                data pathSegment = rawSegment.Replace("~1", "/").Replace("~0", "~")
+                data contract = Resolver.ResolveContract(targetType)
+                data objectContract = ^as(contract, @JsonObjectContract)
+                data arrayContract = ^as(contract, @JsonArrayContract)
+                data dictionaryContract = ^as(contract, @JsonDictionaryContract)
+
+                if (objectContract != ^null) then
+                begin
+                    data jsonProperty = objectContract.Properties.FirstOrDefault(lambda(candidate) { String.Equals(candidate.PropertyName, pathSegment, StringComparison.OrdinalIgnoreCase) })
+                    ;;Not a property at all: applying the patch document reports that
+                    if (jsonProperty == ^null)
+                    begin
+                        targetType = ^null
+                        mreturn ^null
+                    end
+
+                    if (IsHidden(targetType, jsonProperty))
+                        mreturn pathSegment
+
+                    targetType = jsonProperty.PropertyType
+                end
+                else if (arrayContract != ^null) then
+                    targetType = arrayContract.CollectionItemType
+                else if (dictionaryContract != ^null) then
+                    targetType = dictionaryContract.DictionaryValueType
+                else
+                    targetType = ^null
+
+                if (targetType == ^null)
+                    mreturn ^null
+            end
+
+            mreturn ^null
+        endmethod
+
+        ;;Look for a hidden property in a value that is an object or a list of objects.
+        ;;Returns the name of the property.
+        public method FindInValue, string
+            valueType, @Type
+            patchValue, @Object
+        proc
+            data objectValue = ^as(patchValue, @JObject)
+            data arrayValue = ^as(patchValue, @JArray)
+            if (valueType == ^null || (objectValue == ^null && arrayValue == ^null))
+                mreturn ^null
+
+            data contract = Resolver.ResolveContract(valueType)
+            if (objectValue != ^null) then
+            begin
+                data objectContract = ^as(contract, @JsonObjectContract)
+                if (objectContract != ^null)
+                begin
+                    data member, @JProperty
+                    foreach member in objectValue.Properties()
+                    begin
+                        data jsonProperty = objectContract.Properties.GetClosestMatchProperty(member.Name)
+                        if (jsonProperty != ^null)
+                        begin
+                            if (IsHidden(valueType, jsonProperty))
+                                mreturn member.Name
+
+                            data inMember = FindInValue(jsonProperty.PropertyType, member.Value)
+                            if (inMember != ^null)
+                                mreturn inMember
+                        end
+                    end
+                end
+            end
+            else
+            begin
+                data arrayContract = ^as(contract, @JsonArrayContract)
+                if (arrayContract != ^null && arrayContract.CollectionItemType != ^null)
+                begin
+                    data element, @JToken
+                    foreach element in arrayValue
+                    begin
+                        data inElement = FindInValue(arrayContract.CollectionItemType, element)
+                        if (inElement != ^null)
+                            mreturn inElement
+                    end
+                end
+            end
+
+            mreturn ^null
+        endmethod
+    endclass
+
+    ;;The entity data models of one service
+    class FieldSecurityModels
+        ;;The models that have been built, by the roles they were built for
+        public Models, @ConcurrentDictionary<string, IEdmModel>, new ConcurrentDictionary<string, IEdmModel>()
+        ;;The roles that {AuthorizeField} attributes ask for, as far as models have been built
+        public FieldRoles, @ConcurrentDictionary<string, boolean>, new ConcurrentDictionary<string, boolean>()
+    endclass
+
+endnamespace

@@ -21,6 +21,25 @@ namespace Harmony.OData
 
         endmethod
 
+        ;;; <summary>
+        ;;; Is a caller allowed to see the field? The caller has to be authenticated and,
+        ;;; if the attribute names roles, has to have at least one of them.
+        ;;; </summary>
+        ;;; <param name="isAuthenticated">Is the caller authenticated?</param>
+        ;;; <param name="callerRoles">The roles of the caller</param>
+        public method IsVisibleTo, boolean
+            isAuthenticated, boolean
+            callerRoles, @HashSet<String>
+        proc
+            if(!isAuthenticated)
+                mreturn false
+
+            if(this.Roles == ^null)
+                mreturn true
+
+            mreturn callerRoles.Overlaps(this.Roles)
+        endmethod
+
 	endclass
 
 endnamespace

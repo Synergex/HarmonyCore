@@ -52,6 +52,9 @@ import Microsoft.AspNetCore.OData.Results
 import Microsoft.AspNetCore.OData.Formatter
 import Microsoft.AspNetCore.Http
 import Microsoft.AspNetCore.Mvc
+<IF DEFINED_ENABLE_FIELD_SECURITY>
+import Harmony.OData
+</IF DEFINED_ENABLE_FIELD_SECURITY>
 
 namespace <NAMESPACE>
 
@@ -116,6 +119,11 @@ namespace <NAMESPACE>
             data result = _DbContext.<StructurePlural>.Find(<IF SINGLE_SEGMENT>key<ELSE><SEGMENT_LOOP><IF SEG_TAG_EQUAL><SEGMENT_TAG_VALUE><ELSE>a<FieldSqlName><IF HARMONYCORE_CUSTOM_SEGMENT_DATATYPE><ELSE><IF ALPHA>.PadRight(<FIELD_SIZE>)</IF ALPHA></IF HARMONYCORE_CUSTOM_SEGMENT_DATATYPE></IF SEG_TAG_EQUAL><,></SEGMENT_LOOP></IF SINGLE_SEGMENT>)
             if (result==^null)
                 mreturn NotFound()
+            <IF DEFINED_ENABLE_FIELD_SECURITY>
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "<FieldSqlName>"))
+                mreturn NotFound()
+            </IF DEFINED_ENABLE_FIELD_SECURITY>
             mreturn OK(result.<FieldSqlName>)
         endmethod
           </PRIMARY_KEY>
@@ -147,6 +155,11 @@ namespace <NAMESPACE>
             data result = _DbContext.<StructurePlural>.Find(key)
             if (result==^null)
                 mreturn NotFound()
+            <IF DEFINED_ENABLE_FIELD_SECURITY>
+            ;;A field that the caller is not allowed to see does not exist for them
+            if (!FieldSecurity.IsVisible(this.User, result.GetType(), "<FieldSqlName>"))
+                mreturn NotFound()
+            </IF DEFINED_ENABLE_FIELD_SECURITY>
             mreturn OK(result.<FieldSqlName>)
         endmethod
         </IF STRUCTURE_RELATIVE>

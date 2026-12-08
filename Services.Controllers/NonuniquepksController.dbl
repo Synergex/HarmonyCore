@@ -13,6 +13,7 @@
 import Microsoft.AspNetCore.Http
 import Microsoft.OData
 import Microsoft.AspNetCore.JsonPatch
+import Microsoft.AspNetCore.JsonPatch.Operations
 import Microsoft.AspNetCore.Mvc
 import Microsoft.AspNetCore.OData.Routing.Controllers
 import Microsoft.AspNetCore.OData.Routing.Attributes
@@ -67,7 +68,7 @@ namespace Services.Controllers
         {HttpGet("Nonuniquepks")}
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Nonuniquepk>),StatusCodes.Status200OK)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query the entire collection of records
         ;;; </summary>
@@ -85,7 +86,7 @@ namespace Services.Controllers
         {HttpGet("Nonuniquepks(Pk={aPk})")}
         {Produces("application/json")}
         {ProducesResponseType(^typeof(IEnumerable<Nonuniquepk>),StatusCodes.Status200OK)}
-        {EnableQuery(MaxExpansionDepth=4)}
+        {HarmonyFieldSecurity(MaxExpansionDepth=4)}
         ;;; <summary>
         ;;; Query a subset of records identified by non-unique primary key
         ;;; </summary>
@@ -125,6 +126,9 @@ namespace Services.Controllers
             {FromBody}
             required in aNonuniquepk, @Nonuniquepk
         proc
+            ;;The caller can not set the fields that they are not allowed to see, and the response leaves them out
+            FieldSecurity.SecureEntity(this.Request, ModelState, aNonuniquepk)
+
             ;;Ensure that the key values in the URI win over any data that may be in the model object
             aNonuniquepk.Pk = aPk
             ModelState.Remove("Pk")
@@ -188,6 +192,15 @@ namespace Services.Controllers
                 ;;Did we find it?
                 if(nonuniquepkToUpdate == ^null)
                     mreturn NotFound()
+
+                ;;An operation can only use what the caller can read. One that uses a field which the caller is not allowed to see is rejected, like one that uses a field which does not exist
+                data patchOperation, @Operation<Nonuniquepk>
+                foreach patchOperation in aNonuniquepk.Operations
+                begin
+                    data restrictedField = FieldSecurity.FindRestrictedField(this.Request, ^typeof(Nonuniquepk), aNonuniquepk.ContractResolver, patchOperation.path, patchOperation.from, patchOperation.value)
+                    if(restrictedField != ^null)
+                        mreturn BadRequest(string.Format("Error applying patch document: error message The target location specified by path segment '{0}' was not found., caused by {1}", restrictedField, JsonConvert.SerializeObject(patchOperation)))
+                end
 
                 ;;Apply the changes to the nonuniquepk we read
                 data item, @Nonuniquepk
